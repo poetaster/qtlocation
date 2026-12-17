@@ -40,7 +40,8 @@ const QString OPENTOPO_TILE_DEFAULT_HOST = QStringLiteral("c.tile.opentopomap.or
 // Request path fragments
 const QString GEOCODER_SEARCH_PATH = QStringLiteral("/search");
 const QString GEOCODER_REVERSE_PATH = QStringLiteral("/reverse");
-const QString ROUTER_VIA_ROUTE_PATH = QStringLiteral("/viaroute");
+// Modern OSRM route API: /route/v1/{profile}/{lon1},{lat1};{lon2},{lat2};...
+const QString ROUTER_ROUTE_PATH = QStringLiteral("/route/v1/");
 
 QT_END_NAMESPACE
 

@@ -25,8 +25,11 @@
 
 #include <QtCore/QUrl>
 #include <QtCore/QUrlQuery>
+#include <QtCore/QStringList>
 #include <QtNetwork/QNetworkRequest>
 #include <QtPositioning/QGeoCoordinate>
+
+#include <QDebug>
 
 QT_BEGIN_NAMESPACE
 
@@ -61,17 +64,38 @@ QGeoRouteReply *QGeoRoutingManagerEngineOsm::calculateRoute(const QGeoRouteReque
     QNetworkRequest networkRequest;
     networkRequest.setRawHeader("User-Agent", m_userAgent);
 
-    QUrl url(QStringLiteral("https://") + m_uriProvider->getCurrentHost() + ROUTER_VIA_ROUTE_PATH);
-    QUrlQuery query;
+    // Select the OSRM profile from the requested travel mode(s). The public
+    // OSRM demo server offers "driving", "cycling" and "walking".
+    QString profile = QStringLiteral("driving");
+    const QGeoRouteRequest::TravelModes travelModes = request.travelModes();
+    if (travelModes & QGeoRouteRequest::BicycleTravel)
+        profile = QStringLiteral("cycling");
+    else if (travelModes & QGeoRouteRequest::PedestrianTravel)
+        profile = QStringLiteral("walking");
 
-    query.addQueryItem(QStringLiteral("instructions"), QStringLiteral("true"));
-
+    // The modern OSRM API takes the coordinates in the URL path as a
+    // semicolon-separated list of "longitude,latitude" pairs.
+    QStringList coords;
     foreach (const QGeoCoordinate &c, request.waypoints()) {
-        query.addQueryItem(QStringLiteral("loc"),
-                           QString::number(c.latitude()) + QLatin1Char(',') + QString::number(c.longitude()));
+        coords << QString::number(c.longitude(), 'g', 12)
+                   + QLatin1Char(',')
+                   + QString::number(c.latitude(), 'g', 12);
     }
 
+    QUrl url(QStringLiteral("https://")
+             + m_uriProvider->getCurrentHost()
+             + ROUTER_ROUTE_PATH
+             + profile
+             + QLatin1Char('/')
+             + coords.join(QLatin1Char(';')));
+
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("overview"), QStringLiteral("full"));
+    query.addQueryItem(QStringLiteral("geometries"), QStringLiteral("geojson"));
+    query.addQueryItem(QStringLiteral("steps"), QStringLiteral("true"));
     url.setQuery(query);
+
+    qDebug() << "OSM routing request:" << url.toString();
     networkRequest.setUrl(url);
 
     QGeoRouteReplyOsm *routeReply = new QGeoRouteReplyOsm(m_networkManager->get(networkRequest), request, this);

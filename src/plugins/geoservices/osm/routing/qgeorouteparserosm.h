@@ -28,9 +28,9 @@ QT_BEGIN_NAMESPACE
 class QIODevice;
 class QGeoRoute;
 
-// Parses OSRM (/viaroute) JSON responses into a list of routes,
-// including geometry decoding (encoded polyline), maneuver
-// directions and human-readable instruction text.
+// Parses OSRM (/route/v1/) JSON responses into a list of routes,
+// including GeoJSON geometry decoding, maneuver directions and
+// human-readable instruction text.
 class QGeoRouteParserOsm
 {
 public:

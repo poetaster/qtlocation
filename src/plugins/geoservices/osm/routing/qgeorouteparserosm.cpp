@@ -23,6 +23,7 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QJsonValue>
 #include <QtCore/QIODevice>
 #include <QtCore/QCoreApplication>
 
@@ -43,260 +44,203 @@ QString tr(const char *sourceText)
     return QCoreApplication::translate("QGeoRouteReplyOsm", sourceText);
 }
 
-QList<QGeoCoordinate> parsePolyline(const QByteArray &data)
+// OSRM returns geometry as GeoJSON "coordinates" arrays whose elements are
+// [longitude, latitude] pairs (the reverse of QGeoCoordinate's order).
+QList<QGeoCoordinate> parseGeoJsonCoordinates(const QJsonValue &coordinatesValue)
 {
     QList<QGeoCoordinate> path;
-
-    bool parsingLatitude = true;
-
-    int shift = 0;
-    int value = 0;
-
-    QGeoCoordinate coord(0, 0);
-
-    for (int i = 0; i < data.length(); ++i) {
-        unsigned char c = data.at(i) - 63;
-
-        value |= (c & 0x1f) << shift;
-        shift += 5;
-
-        // another chunk
-        if (c & 0x20)
+    const QJsonArray coordinates = coordinatesValue.toArray();
+    for (const QJsonValue &coordinateValue : coordinates) {
+        const QJsonArray coordinate = coordinateValue.toArray();
+        if (coordinate.size() < 2)
             continue;
-
-        int diff = (value & 1) ? ~(value >> 1) : (value >> 1);
-
-        if (parsingLatitude) {
-            coord.setLatitude(coord.latitude() + (double)diff/1e6);
-        } else {
-            coord.setLongitude(coord.longitude() + (double)diff/1e6);
-            path.append(coord);
-        }
-
-        parsingLatitude = !parsingLatitude;
-
-        value = 0;
-        shift = 0;
+        const double longitude = coordinate.at(0).toDouble();
+        const double latitude = coordinate.at(1).toDouble();
+        path.append(QGeoCoordinate(latitude, longitude));
     }
-
     return path;
 }
 
-QGeoManeuver::InstructionDirection osrmInstructionDirection(const QString &instructionCode)
+QGeoManeuver::InstructionDirection maneuverDirection(const QString &type, const QString &modifier)
 {
-    if (instructionCode == QLatin1String("0"))
+    if (type == QLatin1String("depart") || type == QLatin1String("arrive"))
         return QGeoManeuver::NoDirection;
-    else if (instructionCode == QLatin1String("1"))
+    if (type == QLatin1String("continue") || type == QLatin1String("new name"))
         return QGeoManeuver::DirectionForward;
-    else if (instructionCode == QLatin1String("2"))
-        return QGeoManeuver::DirectionBearRight;
-    else if (instructionCode == QLatin1String("3"))
-        return QGeoManeuver::DirectionRight;
-    else if (instructionCode == QLatin1String("4"))
-        return QGeoManeuver::DirectionHardRight;
-    else if (instructionCode == QLatin1String("5"))
-        return QGeoManeuver::DirectionUTurnLeft;
-    else if (instructionCode == QLatin1String("6"))
-        return QGeoManeuver::DirectionHardLeft;
-    else if (instructionCode == QLatin1String("7"))
+
+    if (modifier == QLatin1String("straight"))
+        return QGeoManeuver::DirectionForward;
+    if (modifier == QLatin1String("left"))
         return QGeoManeuver::DirectionLeft;
-    else if (instructionCode == QLatin1String("8"))
+    if (modifier == QLatin1String("right"))
+        return QGeoManeuver::DirectionRight;
+    if (modifier == QLatin1String("slight left"))
         return QGeoManeuver::DirectionBearLeft;
-    else if (instructionCode == QLatin1String("9"))
-        return QGeoManeuver::NoDirection;
-    else if (instructionCode == QLatin1String("10"))
-        return QGeoManeuver::DirectionForward;
-    else if (instructionCode == QLatin1String("11"))
-        return QGeoManeuver::NoDirection;
-    else if (instructionCode == QLatin1String("12"))
-        return QGeoManeuver::NoDirection;
-    else if (instructionCode == QLatin1String("13"))
-        return QGeoManeuver::NoDirection;
-    else if (instructionCode == QLatin1String("14"))
-        return QGeoManeuver::NoDirection;
-    else if (instructionCode == QLatin1String("15"))
-        return QGeoManeuver::NoDirection;
-    else
-        return QGeoManeuver::NoDirection;
+    if (modifier == QLatin1String("slight right"))
+        return QGeoManeuver::DirectionBearRight;
+    if (modifier == QLatin1String("sharp left"))
+        return QGeoManeuver::DirectionHardLeft;
+    if (modifier == QLatin1String("sharp right"))
+        return QGeoManeuver::DirectionHardRight;
+    if (modifier == QLatin1String("uturn"))
+        return QGeoManeuver::DirectionUTurnLeft;
+
+    return QGeoManeuver::NoDirection;
 }
 
-QString osrmInstructionText(const QString &instructionCode, const QString &wayname)
+QString maneuverInstructionText(const QString &type, const QString &modifier, const QString &name)
 {
-    if (instructionCode == QLatin1String("0")) {
-        return QString();
-    } else if (instructionCode == QLatin1String("1")) {
-        if (wayname.isEmpty())
-            return tr("Go straight.");
-        else
-            return tr("Go straight onto %1.").arg(wayname);
-    } else if (instructionCode == QLatin1String("2")) {
-        if (wayname.isEmpty())
-            return tr("Turn slightly right.");
-        else
-            return tr("Turn slightly right onto %1.").arg(wayname);
-    } else if (instructionCode == QLatin1String("3")) {
-        if (wayname.isEmpty())
-            return tr("Turn right.");
-        else
-            return tr("Turn right onto %1.").arg(wayname);
-    } else if (instructionCode == QLatin1String("4")) {
-        if (wayname.isEmpty())
-            return tr("Make a sharp right.");
-        else
-            return tr("Make a sharp right onto %1.").arg(wayname);
-    }
-    else if (instructionCode == QLatin1String("5")) {
-        return tr("When it is safe to do so, perform a U-turn.");
-    } else if (instructionCode == QLatin1String("6")) {
-        if (wayname.isEmpty())
-            return tr("Make a sharp left.");
-        else
-            return tr("Make a sharp left onto %1.").arg(wayname);
-    } else if (instructionCode == QLatin1String("7")) {
-        if (wayname.isEmpty())
-            return tr("Turn left.");
-        else
-            return tr("Turn left onto %1.").arg(wayname);
-    } else if (instructionCode == QLatin1String("8")) {
-        if (wayname.isEmpty())
-            return tr("Turn slightly left.");
-        else
-            return tr("Turn slightly left onto %1.").arg(wayname);
-    } else if (instructionCode == QLatin1String("9")) {
-        return tr("Reached waypoint.");
-    } else if (instructionCode == QLatin1String("10")) {
-        if (wayname.isEmpty())
-            return tr("Head on.");
-        else
-            return tr("Head onto %1.").arg(wayname);
-    } else if (instructionCode == QLatin1String("11")) {
+    if (type == QLatin1String("depart"))
+        return name.isEmpty() ? tr("Head out.") : tr("Head out onto %1.").arg(name);
+
+    if (type == QLatin1String("arrive"))
+        return tr("You have arrived at your destination.");
+
+    if (type == QLatin1String("continue"))
+        return name.isEmpty() ? tr("Continue straight.") : tr("Continue straight onto %1.").arg(name);
+
+    if (type == QLatin1String("new name"))
+        return name.isEmpty() ? tr("The road continues.") : tr("Continue onto %1.").arg(name);
+
+    if (type == QLatin1String("roundabout") || type == QLatin1String("rotary"))
         return tr("Enter the roundabout.");
-    } else if (instructionCode == QLatin1String("11-1")) {
-        if (wayname.isEmpty())
-            return tr("At the roundabout take the first exit.");
-        else
-            return tr("At the roundabout take the first exit onto %1.").arg(wayname);
-    } else if (instructionCode == QLatin1String("11-2")) {
-        if (wayname.isEmpty())
-            return tr("At the roundabout take the second exit.");
-        else
-            return tr("At the roundabout take the second exit onto %1.").arg(wayname);
-    } else if (instructionCode == QLatin1String("11-3")) {
-        if (wayname.isEmpty())
-            return tr("At the roundabout take the third exit.");
-        else
-            return tr("At the roundabout take the third exit onto %1.").arg(wayname);
-    } else if (instructionCode == QLatin1String("11-4")) {
-        if (wayname.isEmpty())
-            return tr("At the roundabout take the fourth exit.");
-        else
-            return tr("At the roundabout take the fourth exit onto %1.").arg(wayname);
-    } else if (instructionCode == QLatin1String("11-5")) {
-        if (wayname.isEmpty())
-            return tr("At the roundabout take the fifth exit.");
-        else
-            return tr("At the roundabout take the fifth exit onto %1.").arg(wayname);
-    } else if (instructionCode == QLatin1String("11-6")) {
-        if (wayname.isEmpty())
-            return tr("At the roundabout take the sixth exit.");
-        else
-            return tr("At the roundabout take the sixth exit onto %1.").arg(wayname);
-    } else if (instructionCode == QLatin1String("11-7")) {
-        if (wayname.isEmpty())
-            return tr("At the roundabout take the seventh exit.");
-        else
-            return tr("At the roundabout take the seventh exit onto %1.").arg(wayname);
-    } else if (instructionCode == QLatin1String("11-8")) {
-        if (wayname.isEmpty())
-            return tr("At the roundabout take the eighth exit.");
-        else
-            return tr("At the roundabout take the eighth exit onto %1.").arg(wayname);
-    } else if (instructionCode == QLatin1String("11-9")) {
-        if (wayname.isEmpty())
-            return tr("At the roundabout take the ninth exit.");
-        else
-            return tr("At the roundabout take the ninth exit onto %1.").arg(wayname);
-    } else if (instructionCode == QLatin1String("12")) {
-        if (wayname.isEmpty())
-            return tr("Leave the roundabout.");
-        else
-            return tr("Leave the roundabout onto %1.").arg(wayname);
-    } else if (instructionCode == QLatin1String("13")) {
-        return tr("Stay on the roundabout.");
-    } else if (instructionCode == QLatin1String("14")) {
-        if (wayname.isEmpty())
-            return tr("Start at the end of the street.");
-        else
-            return tr("Start at the end of %1.").arg(wayname);
-    } else if (instructionCode == QLatin1String("15")) {
-        return tr("You have reached your destination.");
-    } else {
-        return tr("Don't know what to say for '%1'").arg(instructionCode);
+
+    if (type == QLatin1String("exit roundabout") || type == QLatin1String("exit rotary"))
+        return name.isEmpty() ? tr("Exit the roundabout.") : tr("Exit the roundabout onto %1.").arg(name);
+
+    if (type == QLatin1String("merge"))
+        return name.isEmpty() ? tr("Merge onto the road.") : tr("Merge onto %1.").arg(name);
+
+    if (type == QLatin1String("on ramp"))
+        return name.isEmpty() ? tr("Take the ramp.") : tr("Take the ramp onto %1.").arg(name);
+
+    if (type == QLatin1String("off ramp"))
+        return name.isEmpty() ? tr("Take the exit.") : tr("Take the exit onto %1.").arg(name);
+
+    if (type == QLatin1String("fork")) {
+        if (modifier == QLatin1String("left"))
+            return name.isEmpty() ? tr("Keep left at the fork.") : tr("Keep left onto %1.").arg(name);
+        if (modifier == QLatin1String("right"))
+            return name.isEmpty() ? tr("Keep right at the fork.") : tr("Keep right onto %1.").arg(name);
+        return name.isEmpty() ? tr("Take the fork.") : tr("Take the fork onto %1.").arg(name);
     }
+
+    if (type == QLatin1String("end of road")) {
+        if (modifier == QLatin1String("left"))
+            return name.isEmpty() ? tr("At the end of the road, turn left.")
+                                  : tr("At the end of the road, turn left onto %1.").arg(name);
+        if (modifier == QLatin1String("right"))
+            return name.isEmpty() ? tr("At the end of the road, turn right.")
+                                  : tr("At the end of the road, turn right onto %1.").arg(name);
+        return name.isEmpty() ? tr("Continue at the end of the road.")
+                              : tr("Continue onto %1.").arg(name);
+    }
+
+    if (type == QLatin1String("turn")) {
+        if (modifier == QLatin1String("left"))
+            return name.isEmpty() ? tr("Turn left.") : tr("Turn left onto %1.").arg(name);
+        if (modifier == QLatin1String("right"))
+            return name.isEmpty() ? tr("Turn right.") : tr("Turn right onto %1.").arg(name);
+        if (modifier == QLatin1String("slight left"))
+            return name.isEmpty() ? tr("Turn slightly left.") : tr("Turn slightly left onto %1.").arg(name);
+        if (modifier == QLatin1String("slight right"))
+            return name.isEmpty() ? tr("Turn slightly right.") : tr("Turn slightly right onto %1.").arg(name);
+        if (modifier == QLatin1String("sharp left"))
+            return name.isEmpty() ? tr("Make a sharp left turn.") : tr("Make a sharp left turn onto %1.").arg(name);
+        if (modifier == QLatin1String("sharp right"))
+            return name.isEmpty() ? tr("Make a sharp right turn.") : tr("Make a sharp right turn onto %1.").arg(name);
+        if (modifier == QLatin1String("straight"))
+            return name.isEmpty() ? tr("Continue straight.") : tr("Continue straight onto %1.").arg(name);
+        if (modifier == QLatin1String("uturn"))
+            return tr("Make a U-turn.");
+        return name.isEmpty() ? tr("Turn.") : tr("Turn onto %1.").arg(name);
+    }
+
+    // Fallback for any unrecognised maneuver type.
+    return name.isEmpty() ? tr("Continue along the route.") : tr("Continue along %1.").arg(name);
 }
 
-QGeoRoute constructRoute(const QByteArray &geometry, const QJsonArray &instructions,
-                         const QJsonObject &summary)
+QGeoRouteSegment buildSegment(const QJsonObject &step)
 {
-    QGeoRoute route;
+    QGeoRouteSegment segment;
 
-    QList<QGeoCoordinate> path = parsePolyline(geometry);
+    const double distance = step.value(QStringLiteral("distance")).toDouble();
+    const double duration = step.value(QStringLiteral("duration")).toDouble();
+    const QString name = step.value(QStringLiteral("name")).toString();
+
+    const QJsonObject maneuver = step.value(QStringLiteral("maneuver")).toObject();
+    const QString type = maneuver.value(QStringLiteral("type")).toString();
+    const QString modifier = maneuver.value(QStringLiteral("modifier")).toString();
+
+    segment.setDistance(distance);
+    segment.setTravelTime(static_cast<int>(duration));
+
+    QGeoManeuver qManeuver;
+    qManeuver.setDirection(maneuverDirection(type, modifier));
+    qManeuver.setInstructionText(maneuverInstructionText(type, modifier, name));
+    qManeuver.setDistanceToNextInstruction(distance);
+    qManeuver.setTimeToNextInstruction(static_cast<int>(duration));
+
+    // maneuver.location is a GeoJSON [longitude, latitude] pair.
+    const QJsonArray location = maneuver.value(QStringLiteral("location")).toArray();
+    if (location.size() >= 2)
+        qManeuver.setPosition(QGeoCoordinate(location.at(1).toDouble(), location.at(0).toDouble()));
+
+    segment.setManeuver(qManeuver);
+
+    // Each step carries its own per-step geometry.
+    const QJsonObject stepGeometry = step.value(QStringLiteral("geometry")).toObject();
+    segment.setPath(parseGeoJsonCoordinates(stepGeometry.value(QStringLiteral("coordinates"))));
+
+    return segment;
+}
+
+QGeoRoute constructRoute(const QJsonObject &route)
+{
+    QGeoRoute qRoute;
+
+    const double distance = route.value(QStringLiteral("distance")).toDouble();
+    const double duration = route.value(QStringLiteral("duration")).toDouble();
+
+    qRoute.setDistance(distance);
+    qRoute.setTravelTime(static_cast<int>(duration));
+
+    const QJsonObject geometry = route.value(QStringLiteral("geometry")).toObject();
+    const QList<QGeoCoordinate> path = parseGeoJsonCoordinates(geometry.value(QStringLiteral("coordinates")));
+    qRoute.setPath(path);
+
+    // Collect the turn-by-turn steps from all legs, in order.
+    QJsonArray steps;
+    const QJsonArray legs = route.value(QStringLiteral("legs")).toArray();
+    for (const QJsonValue &legValue : legs)
+        for (const QJsonValue &stepValue : legValue.toObject().value(QStringLiteral("steps")).toArray())
+            steps.append(stepValue);
 
     QGeoRouteSegment firstSegment;
-    int firstPosition = -1;
-
-    int segmentPathLengthCount = 0;
-
-    for (int i = instructions.count() - 1; i >= 0; --i) {
-        QJsonArray instruction = instructions.at(i).toArray();
-
-        if (instruction.count() != 8) {
-            qWarning() << "Instruction does not contain enough fields.";
-            continue;
-        }
-
-        const QString instructionCode = instruction.at(0).toString();
-        const QString wayname = instruction.at(1).toString();
-        double segmentLength = instruction.at(2).toDouble();
-        int position = instruction.at(3).toInt();
-        int time = instruction.at(4).toInt();
-        //const QString segmentLengthString = instruction.at(5).toString();
-        //const QString direction = instruction.at(6).toString();
-        //double azimuth = instruction.at(7).toDouble();
-
+    if (steps.isEmpty()) {
+        // No turn-by-turn steps were returned: expose the whole route as a
+        // single segment so the route still has usable segment data.
         QGeoRouteSegment segment;
-        segment.setDistance(segmentLength);
-
+        segment.setDistance(distance);
+        segment.setTravelTime(static_cast<int>(duration));
+        segment.setPath(path);
         QGeoManeuver maneuver;
-        maneuver.setDirection(osrmInstructionDirection(instructionCode));
-        maneuver.setDistanceToNextInstruction(segmentLength);
-        maneuver.setInstructionText(osrmInstructionText(instructionCode, wayname));
-        maneuver.setPosition(path.at(position));
-        maneuver.setTimeToNextInstruction(time);
-
+        maneuver.setDirection(QGeoManeuver::NoDirection);
+        maneuver.setInstructionText(tr("Travel to the destination."));
         segment.setManeuver(maneuver);
-
-        if (firstPosition == -1)
-            segment.setPath(path.mid(position));
-        else
-            segment.setPath(path.mid(position, firstPosition - position));
-
-        segmentPathLengthCount += segment.path().length();
-
-        segment.setTravelTime(time);
-
-        segment.setNextRouteSegment(firstSegment);
-
         firstSegment = segment;
-        firstPosition = position;
+    } else {
+        // Build the linked list of segments in route order.
+        for (int i = steps.count() - 1; i >= 0; --i) {
+            QGeoRouteSegment segment = buildSegment(steps.at(i).toObject());
+            segment.setNextRouteSegment(firstSegment);
+            firstSegment = segment;
+        }
     }
 
-    route.setDistance(summary.value(QStringLiteral("total_distance")).toDouble());
-    route.setTravelTime(summary.value(QStringLiteral("total_time")).toDouble());
-    route.setFirstRouteSegment(firstSegment);
-    route.setPath(path);
+    qRoute.setFirstRouteSegment(firstSegment);
 
-    return route;
+    return qRoute;
 }
 
 } // namespace
@@ -313,50 +257,38 @@ bool QGeoRouteParserOsm::parse(QIODevice *source)
     }
 
     QJsonDocument document = QJsonDocument::fromJson(source->readAll());
-
     if (!document.isObject()) {
         m_errorString = QStringLiteral("Couldn't parse json.");
         return false;
     }
 
-    QJsonObject object = document.object();
+    const QJsonObject object = document.object();
 
-    int status = object.value(QStringLiteral("status")).toInt();
-    QString statusMessage = object.value(QStringLiteral("status_message")).toString();
-
-    // status code is 0 in case of success
-    // status code is 207 if no route was found (an error occurred)
-    if (0 != status) {
-        m_errorString = statusMessage;
+    // A successful OSRM response has "code":"Ok". Failures use "NoRoute",
+    // "Unknown" or "InvalidUrl" and do not carry a "routes" array.
+    const QString code = object.value(QStringLiteral("code")).toString();
+    if (code != QLatin1String("Ok")) {
+        m_errorString = QStringLiteral("Routing failed: %1")
+                             .arg(code.isEmpty() ? tr("unknown error") : code);
         return false;
     }
 
-    QJsonObject routeSummary = object.value(QStringLiteral("route_summary")).toObject();
+    const QJsonArray routes = object.value(QStringLiteral("routes")).toArray();
+    if (routes.isEmpty()) {
+        m_errorString = QStringLiteral("No routes found.");
+        return false;
+    }
 
-    QByteArray routeGeometry =
-        object.value(QStringLiteral("route_geometry")).toString().toLatin1();
+    for (const QJsonValue &routeValue : routes) {
+        const QJsonObject routeObject = routeValue.toObject();
+        if (routeObject.isEmpty())
+            continue;
+        m_results.append(constructRoute(routeObject));
+    }
 
-    QJsonArray routeInstructions = object.value(QStringLiteral("route_instructions")).toArray();
-
-    m_results.append(constructRoute(routeGeometry, routeInstructions, routeSummary));
-
-    QJsonArray alternativeSummaries =
-        object.value(QStringLiteral("alternative_summaries")).toArray();
-    QJsonArray alternativeGeometries =
-        object.value(QStringLiteral("alternative_geometries")).toArray();
-    QJsonArray alternativeInstructions =
-        object.value(QStringLiteral("alternative_instructions")).toArray();
-
-    if (alternativeSummaries.count() == alternativeGeometries.count() &&
-        alternativeSummaries.count() == alternativeInstructions.count()) {
-        for (int i = 0; i < alternativeSummaries.count(); ++i) {
-            // Alternatives are intentionally parsed but NOT appended to the
-            // results, preserving the original OSM plugin behaviour.
-            QGeoRoute alternative = constructRoute(alternativeGeometries.at(i).toString().toLatin1(),
-                                                   alternativeInstructions.at(i).toArray(),
-                                                   alternativeSummaries.at(i).toObject());
-            Q_UNUSED(alternative);
-        }
+    if (m_results.isEmpty()) {
+        m_errorString = QStringLiteral("No valid routes in response.");
+        return false;
     }
 
     return true;
