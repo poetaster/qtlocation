@@ -32,30 +32,56 @@
 ****************************************************************************/
 
 #include "qgeoserviceproviderpluginosm.h"
-#include "qgeotiledmappingmanagerengineosm.h"
-#include "qgeocodingmanagerengineosm.h"
-#include "qgeoroutingmanagerengineosm.h"
+
+#include "geocoding/qgeocodingmanagerengineosm.h"
+#include "routing/qgeoroutingmanagerengineosm.h"
+#include "maptiles/qgeotiledmappingmanagerengineosm.h"
+
+#include "util/qgeointrinsicnetworkaccessmanager.h"
+#include "util/qgeoerror_messages.h"
 
 #include <QtLocation/private/qgeotiledmappingmanagerengine_p.h>
 
+#include <QtPlugin>
+#include <QNetworkProxy>
+#include <QCoreApplication>
+
 QT_BEGIN_NAMESPACE
+
+namespace
+{
+    QGeoNetworkAccessManager *tryGetNetworkAccessManager(const QVariantMap &parameters)
+    {
+        return static_cast<QGeoNetworkAccessManager *>(qvariant_cast<void *>(parameters.value(QStringLiteral("nam"))));
+    }
+
+    template<class TInstance>
+    TInstance * CreateInstanceOf(const QVariantMap &parameters, QGeoServiceProvider::Error *error, QString *errorString)
+    {
+        QGeoNetworkAccessManager *networkManager = tryGetNetworkAccessManager(parameters);
+        if (!networkManager)
+            networkManager = new QGeoIntrinsicNetworkAccessManager(parameters);
+
+        return new TInstance(networkManager, parameters, error, errorString);
+    }
+}
 
 QGeoCodingManagerEngine *QGeoServiceProviderFactoryOsm::createGeocodingManagerEngine(
     const QVariantMap &parameters, QGeoServiceProvider::Error *error, QString *errorString) const
 {
-    return new QGeoCodingManagerEngineOsm(parameters, error, errorString);
+    return CreateInstanceOf<QGeoCodingManagerEngineOsm>(parameters, error, errorString);
 }
 
 QGeoMappingManagerEngine *QGeoServiceProviderFactoryOsm::createMappingManagerEngine(
     const QVariantMap &parameters, QGeoServiceProvider::Error *error, QString *errorString) const
 {
-    return new QGeoTiledMappingManagerEngineOsm(parameters, error, errorString);
+    return CreateInstanceOf<QGeoTiledMappingManagerEngineOsm>(parameters, error, errorString);
 }
 
 QGeoRoutingManagerEngine *QGeoServiceProviderFactoryOsm::createRoutingManagerEngine(
     const QVariantMap &parameters, QGeoServiceProvider::Error *error, QString *errorString) const
 {
-    return new QGeoRoutingManagerEngineOsm(parameters, error, errorString);
+    return CreateInstanceOf<QGeoRoutingManagerEngineOsm>(parameters, error, errorString);
 }
 
 QPlaceManagerEngine *QGeoServiceProviderFactoryOsm::createPlaceManagerEngine(
